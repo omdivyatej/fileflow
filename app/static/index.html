@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FileFlow</title>
+  <style>
+    :root {
+      --bg: #0f1117;
+      --panel: #181b24;
+      --border: #272b36;
+      --text: #e6e8ee;
+      --muted: #8b909c;
+      --accent: #5b8cff;
+      --ok: #3fb950;
+      --err: #f85149;
+      --warn: #d29922;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      justify-content: center;
+      padding: 48px 16px;
+    }
+    .card {
+      width: 100%;
+      max-width: 560px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px;
+    }
+    h1 { margin: 0 0 4px; font-size: 22px; }
+    p.sub { margin: 0 0 24px; color: var(--muted); font-size: 14px; }
+    label { display: block; font-size: 13px; color: var(--muted); margin: 16px 0 6px; }
+    input[type="text"], input[type="file"] {
+      width: 100%;
+      background: #0f1117;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 10px 12px;
+      font-size: 14px;
+    }
+    button {
+      margin-top: 22px;
+      width: 100%;
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 15px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .log {
+      margin-top: 24px;
+      border-top: 1px solid var(--border);
+      padding-top: 16px;
+    }
+    .step {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      font-size: 13px;
+      padding: 6px 0;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .step .dot { flex: 0 0 auto; width: 16px; text-align: center; }
+    .step.pending { color: var(--muted); }
+    .step.active  { color: var(--accent); }
+    .step.ok      { color: var(--ok); }
+    .step.err     { color: var(--err); }
+    .badge {
+      display: inline-block;
+      margin-top: 18px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .badge.pending    { background: #243; color: var(--muted); }
+    .badge.queued     { background: #2a2f45; color: var(--accent); }
+    .badge.processing { background: #3a3320; color: var(--warn); }
+    .badge.completed  { background: #16331c; color: var(--ok); }
+    .badge.failed     { background: #3a1d1d; color: var(--err); }
+    pre.meta {
+      margin-top: 14px;
+      background: #0f1117;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>FileFlow</h1>
+    <p class="sub">Upload a file, then watch the async job run.</p>
+
+    <label for="userId">User ID</label>
+    <input type="text" id="userId" value="om" />
+
+    <label for="file">File</label>
+    <input type="file" id="file" />
+
+    <button id="go">Upload &amp; process</button>
+
+    <div class="log" id="log" style="display:none;">
+      <div class="step pending" id="s1"><span class="dot">.</span><span>1. Request upload URL</span></div>
+      <div class="step pending" id="s2"><span class="dot">.</span><span>2. Upload file to S3</span></div>
+      <div class="step pending" id="s3"><span class="dot">.</span><span>3. Confirm upload</span></div>
+      <div class="step pending" id="s4"><span class="dot">.</span><span>4. Wait for processing</span></div>
+      <div id="badgeWrap"></div>
+      <pre class="meta" id="meta" style="display:none;"></pre>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+
+    function setStep(id, state, text) {
+      const el = $(id);
+      el.className = "step " + state;
+      const dot = state === "ok" ? "✓" : state === "err" ? "✕" : state === "active" ? "…" : ".";
+      el.querySelector(".dot").textContent = dot;
+      if (text) el.querySelector("span:last-child").textContent = text;
+    }
+
+    function setBadge(status) {
+      $("badgeWrap").innerHTML = `<span class="badge ${status}">${status}</span>`;
+    }
+
+    function showMeta(obj) {
+      $("meta").style.display = "block";
+      $("meta").textContent = JSON.stringify(obj, null, 2);
+    }
+
+    async function run() {
+      const fileInput = $("file");
+      const userId = $("userId").value.trim();
+      if (!fileInput.files.length) { alert("Pick a file first"); return; }
+      if (!userId) { alert("Enter a user ID"); return; }
+
+      const file = fileInput.files[0];
+      $("go").disabled = true;
+      $("log").style.display = "block";
+      ["s1","s2","s3","s4"].forEach(s => setStep(s, "pending"));
+      $("badgeWrap").innerHTML = "";
+      $("meta").style.display = "none";
+
+      try {
+        // 1. request upload URL
+        setStep("s1", "active");
+        const form = new FormData();
+        form.append("user_id", userId);
+        form.append("filename", file.name);
+        const upRes = await fetch("/upload", { method: "POST", body: form });
+        if (!upRes.ok) throw new Error("/upload failed: " + upRes.status);
+        const up = await upRes.json();
+        setStep("s1", "ok", "1. Got upload URL (job " + up.job_id.slice(0, 8) + ")");
+        setBadge(up.status);
+
+        // 2. PUT the file straight to S3
+        setStep("s2", "active");
+        const putRes = await fetch(up.upload_url, { method: "PUT", body: file });
+        if (!putRes.ok) throw new Error("S3 upload failed: " + putRes.status);
+        setStep("s2", "ok", "2. File uploaded to S3");
+
+        // 3. confirm
+        setStep("s3", "active");
+        const cRes = await fetch(`/uploads/${up.job_id}/complete`, { method: "POST" });
+        if (!cRes.ok) {
+          const e = await cRes.json().catch(() => ({}));
+          throw new Error("/complete failed: " + (e.detail || cRes.status));
+        }
+        const c = await cRes.json();
+        setStep("s3", "ok", "3. Upload confirmed");
+        setBadge(c.status);
+
+        // 4. poll for completion
+        setStep("s4", "active");
+        const terminal = ["completed", "failed"];
+        let job;
+        for (let i = 0; i < 30; i++) {
+          await new Promise(r => setTimeout(r, 1000));
+          const jRes = await fetch(`/jobs/${up.job_id}`);
+          job = await jRes.json();
+          setBadge(job.status);
+          if (terminal.includes(job.status)) break;
+        }
+        if (job.status === "completed") {
+          setStep("s4", "ok", "4. Processing complete");
+        } else if (job.status === "failed") {
+          setStep("s4", "err", "4. Processing failed: " + (job.error || "unknown"));
+        } else {
+          setStep("s4", "err", "4. Timed out waiting (status: " + job.status + ")");
+        }
+        showMeta(job);
+      } catch (err) {
+        const active = document.querySelector(".step.active");
+        if (active) setStep(active.id, "err", active.querySelector("span:last-child").textContent + " — " + err.message);
+        else alert(err.message);
+      } finally {
+        $("go").disabled = false;
+      }
+    }
+
+    $("go").addEventListener("click", run);
+  </script>
+</body>
+</html>

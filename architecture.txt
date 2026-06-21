@@ -1,0 +1,15 @@
+1. User: "I want to upload data.csv"
+        ↓
+2. Your API: creates a job (status=PENDING), generates presigned URL
+        ↓ returns { job_id, upload_url }
+3. User: uploads file DIRECTLY to S3 using upload_url
+        ↓ (your server is completely uninvolved here)
+4. S3: file lands in bucket → S3 fires an event automatically
+        ↓
+5. Event goes to SQS queue
+        ↓
+6. Your worker: polls SQS, sees "new file at this path", processes it
+        ↓
+7. Worker updates job status in Redis → COMPLETED
+        ↓
+8. User gets notified (WebSocket)
